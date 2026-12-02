@@ -6,6 +6,8 @@ namespace Grazulex\LaravelMultiPersona\Middleware;
 
 use Closure;
 use Exception;
+use Grazulex\LaravelMultiPersona\Contracts\PersonaInterface;
+use Grazulex\LaravelMultiPersona\Models\Persona;
 use Grazulex\LaravelMultiPersona\Services\PersonaManager;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -33,8 +35,12 @@ class SetPersonaFromRequest
         // Only activate a persona that belongs to the authenticated user.
         if ($personaId && $user !== null && $this->isValidPersonaId($personaId)) {
             try {
-                if ($this->personaManager->canActivate($personaId, $user)) {
-                    $this->personaManager->setActive($personaId);
+                $persona = Persona::query()->find($personaId);
+
+                if ($persona instanceof Persona
+                    && $this->personaManager->canActivate($persona, $user)
+                    && ! $this->isCurrent($persona)) {
+                    $this->personaManager->setActive($persona);
                 }
             } catch (Exception $e) {
                 // Silently ignore invalid persona IDs
@@ -42,6 +48,18 @@ class SetPersonaFromRequest
         }
 
         return $next($request);
+    }
+
+    /**
+     * Check if the persona is already the active one. It is not activated
+     * again: a new activation would remove the time limit of a persona
+     * activated temporarily.
+     */
+    private function isCurrent(Persona $persona): bool
+    {
+        $current = $this->personaManager->current();
+
+        return $current instanceof PersonaInterface && (string) $current->getId() === (string) $persona->getId();
     }
 
     /**
