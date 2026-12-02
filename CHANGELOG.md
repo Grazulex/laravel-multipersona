@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.7.2] - 2026-12-02
+
+### Security
+
+- `switchToPersona()` and `switchToPersonaFor()` refuse a `Persona` instance owned by another user (before, only IDs were checked). See [GHSA-pj58-rcch-3h2c](https://github.com/Grazulex/laravel-multipersona/security/advisories/GHSA-pj58-rcch-3h2c).
+- The session persona pointer is bound to the authenticated user (new session key `active_persona_user_id`): after a user change or a logout without session invalidation, the previous persona is no longer used.
+
+### Fixed
+
+- The first persona switch of a request emits `PersonaSwitched`, so it is recorded in the audit log.
+- `SetPersonaFromRequest` no longer re-activates the current persona: `PersonaActivated` is no longer emitted on every request, and the time limit of a temporary persona is kept.
+
 ## [v1.2.1] - 2026-10-31
 
 ### Security
