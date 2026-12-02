@@ -31,7 +31,18 @@ class PersonaManager
 
     private const SESSION_KEY = 'active_persona_id';
 
+    /**
+     * Session key holding the ID of the user who was authenticated when the
+     * session pointer was written.
+     */
+    private const SESSION_USER_KEY = 'active_persona_user_id';
+
     private ?PersonaInterface $currentPersona = null;
+
+    /**
+     * ID of the user who was authenticated when $currentPersona was resolved.
+     */
+    private int|string|null $currentPersonaUserId = null;
 
     /**
      * Get the current active persona.
@@ -41,9 +52,21 @@ class PersonaManager
      * database (for instance because another persona was activated
      * elsewhere), it is resynchronised with the persona that is active for
      * the same user.
+     *
+     * The session pointer is bound to the user who was authenticated when it
+     * was written: after a change of user on the same session (login without
+     * session invalidation, impersonation...), it is ignored and the active
+     * persona of the authenticated user is used instead.
      */
     public function current(): ?PersonaInterface
     {
+        // The persona resolved for another user (or before a logout) in this
+        // process is not reused
+        if ($this->currentPersona instanceof PersonaInterface
+            && ! $this->sameId($this->resolvedUserId(), $this->currentPersonaUserId)) {
+            $this->currentPersona = null;
+        }
+
         // A time-limited persona that reached its expiration is released
         // here, even when it was already resolved (long-running processes)
         if ($this->currentPersona instanceof Persona && $this->currentPersona->hasExpired()) {
@@ -57,17 +80,20 @@ class PersonaManager
         }
 
         $personaId = Session::get(self::SESSION_KEY);
-        $ownerId = Auth::id();
+        $authId = $this->authenticatedId();
+        $ownerId = $authId;
         $persona = null;
 
         if ($personaId) {
             /** @var Persona|null $sessionPersona */
             $sessionPersona = Persona::query()->find($personaId);
 
-            if ($sessionPersona instanceof Persona && $sessionPersona->is_active) {
-                $persona = $sessionPersona;
-            } elseif ($sessionPersona instanceof Persona) {
-                $ownerId = $sessionPersona->getAttribute('user_id');
+            if ($sessionPersona instanceof Persona && $this->sessionPointerAppliesTo($sessionPersona, $authId)) {
+                if ($sessionPersona->is_active) {
+                    $persona = $sessionPersona;
+                } else {
+                    $ownerId = $sessionPersona->getAttribute('user_id');
+                }
             }
         }
 
@@ -84,12 +110,13 @@ class PersonaManager
         }
 
         if ($persona instanceof Persona) {
-            Session::put(self::SESSION_KEY, $persona->getId());
+            $this->storeSessionPointer($persona, $authId);
         } elseif ($personaId) {
-            Session::forget(self::SESSION_KEY);
+            Session::forget([self::SESSION_KEY, self::SESSION_USER_KEY]);
         }
 
         $this->currentPersona = $persona;
+        $this->currentPersonaUserId = $authId;
 
         return $this->currentPersona;
     }
@@ -115,8 +142,7 @@ class PersonaManager
         // Persist the activation (deactivates the user's other personas),
         // then point the session at it
         $persona->activate();
-        $this->currentPersona = $persona;
-        Session::put(self::SESSION_KEY, $persona->getId());
+        $this->remember($persona);
 
         // Fire events
         PersonaActivated::dispatch($persona, $user, ['method' => 'setActive']);
@@ -165,8 +191,7 @@ class PersonaManager
         $context = ['method' => 'setActiveFor', 'expires_at' => $expiresAt->toIso8601String()];
 
         $persona->activateUntil($expiresAt, $originalPersonaId);
-        $this->currentPersona = $persona;
-        Session::put(self::SESSION_KEY, $persona->getId());
+        $this->remember($persona);
 
         PersonaActivated::dispatch($persona, $user, $context);
 
@@ -286,7 +311,7 @@ class PersonaManager
         $user = Auth::user();
 
         $this->currentPersona = null;
-        Session::forget(self::SESSION_KEY);
+        Session::forget([self::SESSION_KEY, self::SESSION_USER_KEY]);
 
         // Persist the deactivation and fire the event if there was an active persona
         if ($previousPersona instanceof PersonaInterface) {
@@ -387,6 +412,86 @@ class PersonaManager
     }
 
     /**
+     * Keep the given persona as the active one of this manager and point the
+     * session at it, on behalf of the authenticated user.
+     */
+    private function remember(PersonaInterface $persona): void
+    {
+        $authId = $this->authenticatedId();
+
+        $this->currentPersona = $persona;
+        $this->currentPersonaUserId = $authId;
+        $this->storeSessionPointer($persona, $authId);
+    }
+
+    /**
+     * Write the session pointer and bind it to the authenticated user.
+     */
+    private function storeSessionPointer(PersonaInterface $persona, int|string|null $authId): void
+    {
+        Session::put(self::SESSION_KEY, $persona->getId());
+
+        if ($authId === null) {
+            Session::forget(self::SESSION_USER_KEY);
+        } else {
+            Session::put(self::SESSION_USER_KEY, $authId);
+        }
+    }
+
+    /**
+     * Whether the session pointer, which designates the given persona, may
+     * be used for the authenticated user.
+     *
+     * A pointer written for a user only applies to that user. A pointer
+     * written without authenticated user (or by a previous version of the
+     * package) applies to guests, and to the owner of the persona.
+     */
+    private function sessionPointerAppliesTo(Persona $persona, int|string|null $authId): bool
+    {
+        $boundTo = Session::get(self::SESSION_USER_KEY);
+
+        if (is_int($boundTo) || is_string($boundTo)) {
+            return $authId !== null && $this->sameId($boundTo, $authId);
+        }
+
+        if ($authId === null) {
+            return true;
+        }
+
+        $ownerId = $persona->getAttribute('user_id');
+
+        return (is_int($ownerId) || is_string($ownerId)) && $this->sameId($ownerId, $authId);
+    }
+
+    /**
+     * ID of the authenticated user, or null for a guest.
+     */
+    private function authenticatedId(): int|string|null
+    {
+        $id = Auth::id();
+
+        return is_int($id) || is_string($id) ? $id : null;
+    }
+
+    /**
+     * ID of the authenticated user when the guard has already resolved it
+     * (no lookup is triggered), or null.
+     */
+    private function resolvedUserId(): int|string|null
+    {
+        return Auth::hasUser() ? $this->authenticatedId() : null;
+    }
+
+    private function sameId(int|string|null $first, int|string|null $second): bool
+    {
+        if ($first === null || $second === null) {
+            return $first === $second;
+        }
+
+        return (string) $first === (string) $second;
+    }
+
+    /**
      * Deactivate an expired persona and return its owner to the original
      * persona. Returns false when the persona was not released (it is no
      * longer active, or its expiration was moved or removed meanwhile).
@@ -447,7 +552,7 @@ class PersonaManager
             if ($restored instanceof Persona) {
                 Session::put(self::SESSION_KEY, $restored->getId());
             } else {
-                Session::forget(self::SESSION_KEY);
+                Session::forget([self::SESSION_KEY, self::SESSION_USER_KEY]);
             }
         }
 

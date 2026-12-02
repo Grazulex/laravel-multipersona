@@ -158,6 +158,7 @@ The `context` field stores JSON data that can include:
   - if the persona in the session is no longer active (another persona was activated elsewhere), the persona active for the same user is used and the session is updated;
   - if no persona is active anymore, the pointer is removed;
   - if the session holds no pointer, the active persona of the authenticated user is restored (for example after a new login).
+- The pointer is bound to the user who was authenticated when it was written (key `active_persona_user_id`). After a change of user on the same session (a login or logout without `session()->invalidate()`, an impersonation...), the pointer is ignored and removed, and the active persona of the authenticated user is used. A pointer written without authenticated user, or by a version before this binding, only applies to guests and to the owner of the persona.
 - A persona whose `active_until` date has been reached is never returned: it is deactivated on the first read and the persona referenced by `revert_to_persona_id` becomes the active one. This is also checked for a persona already resolved by the manager, so long-running processes apply the expiration too.
 - As a result, `PersonaManager::current()` and `HasPersonas::activePersona()` always agree.
 - Persona data is lazy-loaded from database when needed
