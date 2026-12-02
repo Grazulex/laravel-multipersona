@@ -135,8 +135,9 @@ class PersonaManager
             throw new InvalidArgumentException('Persona not found');
         }
 
-        // Get the previous persona for event
-        $previousPersona = $this->currentPersona;
+        // The previous persona is resolved (session pointer and database),
+        // so that the first switch of a request is reported as a switch too
+        $previousPersona = $this->current();
         $user = Auth::user();
 
         // Persist the activation (deactivates the user's other personas),
@@ -184,9 +185,9 @@ class PersonaManager
         }
 
         $expiresAt = $this->expirationFrom($ttl);
+        $previousPersona = $this->current();
         $originalPersonaId = $this->originalPersonaIdFor($persona);
 
-        $previousPersona = $this->currentPersona;
         $user = Auth::user();
         $context = ['method' => 'setActiveFor', 'expires_at' => $expiresAt->toIso8601String()];
 
